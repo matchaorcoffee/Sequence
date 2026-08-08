@@ -45,6 +45,7 @@ const ONE_EYED_JACKS = ['hearts-J', 'diamonds-J'];
 const TWO_EYED_JACKS = ['spades-J', 'clubs-J'];
 
 const PLAYER_COLORS  = ['#4f7ef8','#e05252','#3ecf8e','#f0c040'];
+const PLAYER_COLOR_NAMES = ['Blue','Red','Green','Yellow'];
 const PLAYER_CSS     = ['p1','p2','p3','p4'];
 const PLAYER_SYMBOLS = ['●','■','▲','◆'];
 
@@ -313,17 +314,21 @@ const GameState = {
     Board.init();
     Deck.reset();
 
-    this.players = config.players.map((p, i) => ({
-      id:       i,
-      name:     p.name || `Player ${i + 1}`,
-      isAI:     !!p.isAI,
-      color:    PLAYER_COLORS[i],
-      cssClass: PLAYER_CSS[i],
-      symbol:   PLAYER_SYMBOLS[i],
-      hand:     Deck.deal(HAND_SIZE),
-      hasWon:   false,
-      chainCells: []   // flat list of cell IDs in the winning chain
-    }));
+    this.players = config.players.map((p, i) => {
+      const ci = (p.colorIndex !== undefined) ? p.colorIndex : i;
+      return {
+        id:         i,
+        name:       p.name || `Player ${i + 1}`,
+        isAI:       !!p.isAI,
+        color:      PLAYER_COLORS[ci],
+        cssClass:   PLAYER_CSS[ci],
+        colorIndex: ci,
+        symbol:     PLAYER_SYMBOLS[i],
+        hand:       Deck.deal(HAND_SIZE),
+        hasWon:     false,
+        chainCells: []   // flat list of cell IDs in the winning chain
+      };
+    });
   },
 
   restart() {
@@ -345,7 +350,7 @@ const GameState = {
         status:  this.status,
         current: this.currentPlayerIndex,
         players: this.players.map(p => ({
-          id: p.id, name: p.name, isAI: p.isAI,
+          id: p.id, name: p.name, isAI: p.isAI, colorIndex: p.colorIndex,
           hand: p.hand, hasWon: p.hasWon, chainCells: p.chainCells
         })),
         board: Board.serialize()
@@ -364,15 +369,18 @@ const GameState = {
       this.status             = data.status;
       this.currentPlayerIndex = data.current;
       Deck.reset(); // reshuffle — exact deck state not saved
-      this.players = data.players.map((p, i) => ({
-        id: p.id, name: p.name, isAI: p.isAI,
-        color:    PLAYER_COLORS[i],
-        cssClass: PLAYER_CSS[i],
-        symbol:   PLAYER_SYMBOLS[i],
-        hand:     p.hand,
-        hasWon:   p.hasWon,
-        chainCells: p.chainCells
-      }));
+      this.players = data.players.map((p, i) => {
+        const ci = (p.colorIndex !== undefined) ? p.colorIndex : i;
+        return {
+          id: p.id, name: p.name, isAI: p.isAI, colorIndex: ci,
+          color:    PLAYER_COLORS[ci],
+          cssClass: PLAYER_CSS[ci],
+          symbol:   PLAYER_SYMBOLS[i],
+          hand:     p.hand,
+          hasWon:   p.hasWon,
+          chainCells: p.chainCells
+        };
+      });
       Board.deserialize(data.board);
       return true;
     } catch { return false; }
@@ -439,7 +447,7 @@ const BoardRenderer = {
     overlay.className = 'token-overlay';
     const circle = document.createElement('div');
     circle.className = `token-circle ${p.cssClass}`;
-    circle.textContent = p.id + 1;
+    circle.textContent = p.symbol;
     overlay.appendChild(circle);
     el.appendChild(overlay);
 
@@ -1212,7 +1220,7 @@ const WinScreen = {
     document.getElementById('win-title').textContent = `${player.name.toUpperCase()} WINS!`;
     document.getElementById('win-subtitle').textContent = `5 in a Row — Chain Complete!`;
 
-    // Show chain preview
+    // Chain preview — show the actual card labels (rank + suit) from the board
     const preview = document.getElementById('win-chain-preview');
     preview.innerHTML = '';
     chainCells.forEach(id => {
@@ -1220,7 +1228,12 @@ const WinScreen = {
       const el = document.createElement('div');
       el.className = 'win-cell';
       el.style.background = player.color;
-      el.textContent = cell.isFree ? '★' : (player.id + 1);
+      if (cell.isFree) {
+        el.textContent = '★';
+      } else {
+        const { rank, symbol } = cardLabel(cell.cardKey);
+        el.innerHTML = `<span style="font-size:0.7em;font-weight:900;line-height:1">${rank}</span><span style="font-size:0.9em;line-height:1">${symbol}</span>`;
+      }
       preview.appendChild(el);
     });
 
@@ -1638,10 +1651,13 @@ const PeerManager = {
 const ModeSelect = {
   _mode:        'single',
   _playerCount: 0,
+  // Stores { name, colorIndex } for each player slot, set from lobby rows
+  _lobbyConfig: [],
 
   show() {
     this._mode        = 'single';
     this._playerCount = 0;
+    this._lobbyConfig = [];
     document.getElementById('btn-start-game').disabled = true;
     document.querySelectorAll('.mode-tab').forEach(t => {
       t.classList.toggle('active', t.dataset.mode === 'single');
@@ -1653,6 +1669,7 @@ const ModeSelect = {
   _renderOptions(mode) {
     const container = document.getElementById('mode-options');
     container.innerHTML = '';
+    this._lobbyConfig = [];
 
     if (mode === 'online') {
       // Online multiplayer — show Create Room / Join Room buttons
@@ -1679,42 +1696,123 @@ const ModeSelect = {
     grid.className = 'mode-option-grid';
     container.appendChild(grid);
 
-    if (mode === 'single') {
-      [
-        { count: 2, label: 'vs 1 AI', desc: 'You vs 1 opponent', icon: '🤖' },
-        { count: 3, label: 'vs 2 AI', desc: 'You vs 2 opponents', icon: '🤖🤖' },
-        { count: 4, label: 'vs 3 AI', desc: 'You vs 3 opponents', icon: '🤖🤖🤖' }
-      ].forEach(opt => {
-        const btn = document.createElement('button');
-        btn.className = 'mode-option-btn';
-        btn.innerHTML = `<span class="opt-icon">${opt.icon}</span><span class="opt-label">${opt.label}</span><span class="opt-desc">${opt.desc}</span>`;
-        btn.addEventListener('click', () => {
-          container.querySelectorAll('.mode-option-btn').forEach(b => b.classList.remove('selected'));
-          btn.classList.add('selected');
-          this._playerCount = opt.count;
-          document.getElementById('btn-start-game').disabled = false;
-        });
-        grid.appendChild(btn);
+    const opts = mode === 'single'
+      ? [
+          { count: 2, label: 'vs 1 AI',   desc: 'You vs 1 opponent',  icon: '🤖' },
+          { count: 3, label: 'vs 2 AI',   desc: 'You vs 2 opponents', icon: '🤖🤖' },
+          { count: 4, label: 'vs 3 AI',   desc: 'You vs 3 opponents', icon: '🤖🤖🤖' }
+        ]
+      : [
+          { count: 2, label: '2 Players', desc: 'Player 1 vs Player 2',  icon: '👤👤' },
+          { count: 3, label: '3 Players', desc: '3 players take turns',  icon: '👤👤👤' },
+          { count: 4, label: '4 Players', desc: '4 players take turns',  icon: '👥👥' }
+        ];
+
+    opts.forEach(opt => {
+      const btn = document.createElement('button');
+      btn.className = 'mode-option-btn';
+      btn.innerHTML = `<span class="opt-icon">${opt.icon}</span><span class="opt-label">${opt.label}</span><span class="opt-desc">${opt.desc}</span>`;
+      btn.addEventListener('click', () => {
+        container.querySelectorAll('.mode-option-btn').forEach(b => b.classList.remove('selected'));
+        btn.classList.add('selected');
+        this._playerCount = opt.count;
+        document.getElementById('btn-start-game').disabled = false;
+        this._renderLobbySetup(mode, opt.count, container);
       });
-    } else {
-      // local
-      [
-        { count: 2, label: '2 Players', desc: 'Player 1 vs Player 2', icon: '👤👤' },
-        { count: 3, label: '3 Players', desc: '3 players take turns', icon: '👤👤👤' },
-        { count: 4, label: '4 Players', desc: '4 players take turns', icon: '👥👥' }
-      ].forEach(opt => {
-        const btn = document.createElement('button');
-        btn.className = 'mode-option-btn';
-        btn.innerHTML = `<span class="opt-icon">${opt.icon}</span><span class="opt-label">${opt.label}</span><span class="opt-desc">${opt.desc}</span>`;
-        btn.addEventListener('click', () => {
-          container.querySelectorAll('.mode-option-btn').forEach(b => b.classList.remove('selected'));
-          btn.classList.add('selected');
-          this._playerCount = opt.count;
-          document.getElementById('btn-start-game').disabled = false;
+      grid.appendChild(btn);
+    });
+  },
+
+  // ── Render name + color-picker rows after a player count is chosen ──
+  _renderLobbySetup(mode, count, container) {
+    // Remove existing lobby section if any
+    const old = container.querySelector('.lobby-setup');
+    if (old) old.remove();
+
+    this._lobbyConfig = Array.from({ length: count }, (_, i) => ({
+      name: '',
+      colorIndex: i
+    }));
+
+    const setup = document.createElement('div');
+    setup.className = 'lobby-setup';
+
+    for (let i = 0; i < count; i++) {
+      const isAI = (mode === 'single' && i > 0);
+      const row  = document.createElement('div');
+      row.className = 'lobby-player-row';
+
+      // Slot label
+      const lbl = document.createElement('span');
+      lbl.className = 'lobby-player-num';
+      lbl.textContent = isAI ? `AI ${i}` : `Player ${i + 1}`;
+      row.appendChild(lbl);
+
+      if (!isAI) {
+        // Name input
+        const input = document.createElement('input');
+        input.type        = 'text';
+        input.className   = 'lobby-name-input';
+        input.placeholder = (i === 0 && mode === 'single')
+          ? (Settings.get('playerName') || 'Player 1')
+          : `Player ${i + 1}`;
+        input.maxLength   = 16;
+        input.value       = (i === 0) ? (Settings.get('playerName') || '') : '';
+        const idx = i;
+        input.addEventListener('input', () => {
+          this._lobbyConfig[idx].name = input.value.trim();
         });
-        grid.appendChild(btn);
+        // Initialise default name
+        this._lobbyConfig[i].name = input.value.trim();
+        row.appendChild(input);
+      } else {
+        // AI label placeholder
+        const aiSpan = document.createElement('span');
+        aiSpan.className = 'lobby-ai-badge';
+        aiSpan.textContent = '🤖 AI';
+        row.appendChild(aiSpan);
+      }
+
+      // Color swatches
+      const swatches = document.createElement('div');
+      swatches.className = 'color-swatches';
+      PLAYER_COLORS.forEach((color, ci) => {
+        const sw = document.createElement('div');
+        sw.className  = `color-swatch`;
+        sw.style.background = color;
+        sw.title      = PLAYER_COLOR_NAMES[ci];
+        sw.dataset.ci = ci;
+        if (ci === i) sw.classList.add('selected');
+        const slotIdx = i;
+        sw.addEventListener('click', () => {
+          if (sw.classList.contains('taken')) return;
+          this._lobbyConfig[slotIdx].colorIndex = ci;
+          this._refreshSwatches(setup);
+        });
+        swatches.appendChild(sw);
       });
+      row.appendChild(swatches);
+      setup.appendChild(row);
     }
+
+    this._refreshSwatches(setup);
+    container.appendChild(setup);
+  },
+
+  // ── Refresh taken/selected state on all swatch elements ──
+  _refreshSwatches(setup) {
+    const takenSet = new Set(this._lobbyConfig.map(c => c.colorIndex));
+    const rows = setup.querySelectorAll('.lobby-player-row');
+    rows.forEach((row, i) => {
+      const cfg = this._lobbyConfig[i];
+      row.querySelectorAll('.color-swatch').forEach(sw => {
+        const ci = parseInt(sw.dataset.ci, 10);
+        const isMine  = (ci === cfg.colorIndex);
+        const isOther = !isMine && takenSet.has(ci);
+        sw.classList.toggle('selected', isMine);
+        sw.classList.toggle('taken', isOther);
+      });
+    });
   },
 
   startGame() {
@@ -1724,11 +1822,20 @@ const ModeSelect = {
 
     const players = [];
     for (let i = 0; i < count; i++) {
-      const isAI = (mode === 'single' && i > 0);
-      const name = (mode === 'local' && i === 0)
-        ? (Settings.get('playerName') || 'Player 1')
-        : `Player ${i + 1}`;
-      players.push({ name, isAI });
+      const isAI      = (mode === 'single' && i > 0);
+      const cfg       = this._lobbyConfig[i] || {};
+      const colorIndex = (cfg.colorIndex !== undefined) ? cfg.colorIndex : i;
+      let name;
+      if (isAI) {
+        name = `AI ${i}`;
+      } else {
+        name = cfg.name || '';
+        if (!name) {
+          // fall back to placeholder text
+          name = (i === 0) ? (Settings.get('playerName') || `Player 1`) : `Player ${i + 1}`;
+        }
+      }
+      players.push({ name, isAI, colorIndex });
     }
 
     GameState.init({ players });

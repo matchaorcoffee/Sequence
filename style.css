@@ -30,7 +30,7 @@
 
   /* Suits */
   --suit-red:     #e05252;
-  --suit-dark:    #c8d0f0;
+  --suit-dark:    #111111;
 
   --radius-sm:    6px;
   --radius-md:    10px;
@@ -197,6 +197,8 @@ body {
   border-radius: var(--radius-xl);
   padding: 2rem;
   width: min(500px, 94vw);
+  max-height: 92vh;
+  overflow-y: auto;
   box-shadow: var(--shadow-lg);
   animation: fadeInUp 0.3s ease both;
 }
@@ -305,15 +307,17 @@ body {
 .cell-rank {
   font-size: clamp(0.45rem, 1.3vw, 0.72rem);
   font-weight: 800; line-height: 1;
+  position: relative; z-index: 1;
 }
 .cell-suit {
   font-size: clamp(0.5rem, 1.4vw, 0.8rem);
   line-height: 1;
+  position: relative; z-index: 1;
 }
 .cell-suit.red { color: var(--suit-red); }
-.cell-suit.dark { color: var(--suit-dark); }
+.cell-suit.dark { color: #e8eaf6; }
 .cell-rank.red { color: var(--suit-red); }
-.cell-rank.dark { color: var(--suit-dark); }
+.cell-rank.dark { color: #e8eaf6; }
 
 /* Free corner */
 .board-cell.free-corner {
@@ -326,20 +330,22 @@ body {
   color: var(--gold);
 }
 
-/* Token overlay */
+/* Token overlay — sits on top but lets suit/rank show through via reduced opacity */
 .token-overlay {
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
   border-radius: var(--radius-sm);
+  pointer-events: none;
 }
 .token-circle {
-  width: 70%; height: 70%;
+  width: 62%; height: 62%;
   border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
-  font-size: clamp(0.45rem, 1.2vw, 0.7rem);
+  font-size: clamp(0.4rem, 1.1vw, 0.62rem);
   font-weight: 900; color: #fff;
-  border: 2px solid rgba(255,255,255,0.3);
+  border: 2px solid rgba(255,255,255,0.45);
   box-shadow: 0 2px 6px rgba(0,0,0,0.5);
+  opacity: 0.82;
 }
 .token-circle.p1 { background: var(--p1); }
 .token-circle.p2 { background: var(--p2); }
@@ -515,6 +521,7 @@ body {
 
 .card-red   { color: #c0392b; }
 .card-black { color: #1a1a2e; }
+.card-dark  { color: #1a1a2e; }
 
 /* Special cards */
 .play-card.wild-card-ui {
@@ -640,10 +647,11 @@ body {
 }
 .win-cell {
   width: 44px; height: 44px; border-radius: var(--radius-sm);
-  display: flex; align-items: center; justify-content: center;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
   font-weight: 900; font-size: 0.85rem;
   border: 2px solid var(--gold); color: #fff;
   animation: chain-glow 1s ease-in-out infinite alternate;
+  gap: 1px;
 }
 .win-actions { display: flex; gap: 1rem; justify-content: center; flex-wrap: wrap; }
 .win-actions .btn-large { width: auto; min-width: 160px; }
@@ -681,7 +689,7 @@ body {
   padding-left: 1.4rem;
 }
 .suit-red  { color: var(--suit-red); font-weight: 700; }
-.suit-dark { color: var(--suit-dark); font-weight: 700; }
+.suit-dark { color: #c8d0f0; font-weight: 700; }
 .rules-chain-demo { margin: 0.75rem 0; }
 .chain-demo-row { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
 .chain-cell {
@@ -933,3 +941,46 @@ button:focus:not(:focus-visible) { outline: none; }
 
 /* Mode tab — 3-tab layout */
 .mode-tabs { flex-wrap: wrap; }
+
+/* ════════════════════════════════
+   LOBBY PLAYER SETUP
+════════════════════════════════ */
+.lobby-setup { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.5rem; }
+.lobby-player-row {
+  display: flex; align-items: center; gap: 0.6rem;
+  padding: 0.55rem 0.75rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.lobby-player-num {
+  font-size: 0.72rem; font-weight: 800; text-transform: uppercase;
+  letter-spacing: 0.06em; color: var(--text-muted);
+  min-width: 56px;
+}
+.lobby-name-input {
+  flex: 1;
+  padding: 0.3rem 0.6rem;
+  background: var(--bg-surface); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); color: var(--text);
+  font-family: var(--font); font-size: 0.88rem;
+  transition: border-color var(--transition);
+  min-width: 0;
+}
+.lobby-name-input:focus { outline: none; border-color: var(--accent); }
+.color-swatches {
+  display: flex; gap: 4px; flex-shrink: 0;
+}
+.color-swatch {
+  width: 22px; height: 22px; border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.15s, border-color 0.15s, opacity 0.15s;
+  flex-shrink: 0;
+}
+.color-swatch:hover:not(.taken) { transform: scale(1.18); }
+.color-swatch.selected { border-color: #fff; transform: scale(1.18); box-shadow: 0 0 0 2px rgba(255,255,255,0.35); }
+.color-swatch.taken { opacity: 0.22; cursor: not-allowed; transform: none; }
+.lobby-ai-badge {
+  font-size: 0.7rem; color: var(--text-muted); margin-left: auto; flex-shrink: 0;
+}
