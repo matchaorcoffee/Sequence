@@ -63,10 +63,22 @@
         <span>Generating room code…</span>
       </div>
       <div class="room-code-box" id="room-code-box" style="display:none">
-        <p class="room-code-label">Share this code with your friend:</p>
+        <p class="room-code-label">Share this code with your friends:</p>
         <div class="room-code" id="room-code-display">——</div>
         <button class="btn btn-secondary" id="btn-copy-code">📋 Copy Code</button>
       </div>
+      <!-- Host's own name + color row -->
+      <div id="host-self-setup" style="display:none">
+        <div class="online-lobby-label">Your Name &amp; Color</div>
+        <div class="lobby-player-row" id="host-self-row">
+          <span class="lobby-player-num">Host</span>
+          <input type="text" id="host-name-input" class="lobby-name-input"
+                 placeholder="Your name" maxlength="16" />
+          <div class="color-swatches" id="host-color-swatches"></div>
+        </div>
+      </div>
+      <!-- Waiting players list -->
+      <div class="online-lobby-label" id="host-players-label" style="display:none">Players in Lobby</div>
       <div class="online-players" id="host-players-list"></div>
       <div class="modal-footer">
         <button class="btn btn-ghost" id="btn-host-cancel">← Cancel</button>
@@ -81,19 +93,39 @@
   <div id="screen-online-join" class="screen">
     <div class="modal-screen">
       <h2 class="modal-title">🌐 Online — Join Room</h2>
-      <div class="join-form">
-        <label class="join-label">Enter Room Code</label>
-        <input type="text" id="join-code-input" class="join-input"
-               placeholder="e.g. ABC123" maxlength="8" autocomplete="off"
-               spellcheck="false" />
+      <!-- Step 1: enter code -->
+      <div id="join-step-code">
+        <div class="join-form">
+          <label class="join-label">Enter Room Code</label>
+          <input type="text" id="join-code-input" class="join-input"
+                 placeholder="e.g. ABC123" maxlength="8" autocomplete="off"
+                 spellcheck="false" />
+        </div>
         <div class="online-status" id="join-status" style="display:none">
           <div class="online-spinner"></div>
           <span id="join-status-text">Connecting…</span>
         </div>
       </div>
+      <!-- Step 2: connected — choose name + color, see lobby -->
+      <div id="join-step-lobby" style="display:none">
+        <div class="online-lobby-label">Your Name &amp; Color</div>
+        <div class="lobby-player-row" id="guest-self-row">
+          <span class="lobby-player-num">You</span>
+          <input type="text" id="guest-name-input" class="lobby-name-input"
+                 placeholder="Your name" maxlength="16" />
+          <div class="color-swatches" id="guest-color-swatches"></div>
+        </div>
+        <div class="online-lobby-label" style="margin-top:0.75rem">Players in Lobby</div>
+        <div class="online-players" id="guest-players-list"></div>
+        <div class="online-status" id="join-waiting-status" style="display:none">
+          <div class="online-spinner"></div>
+          <span>Waiting for host to start…</span>
+        </div>
+      </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" id="btn-join-cancel">← Cancel</button>
-        <button class="btn btn-primary" id="btn-join-connect">Connect →</button>
+        <button class="btn btn-primary" id="btn-join-connect" style="display:inline-flex">Connect →</button>
+        <button class="btn btn-secondary" id="btn-join-ready" style="display:none" disabled>✓ Ready</button>
       </div>
     </div>
   </div>
@@ -183,6 +215,7 @@
       <div class="win-chain-preview" id="win-chain-preview"></div>
       <div class="win-actions">
         <button class="btn btn-primary btn-large" id="btn-play-again">▶ Play Again</button>
+        <button class="btn btn-accent btn-large" id="btn-win-lobby" style="display:none">⟳ Back to Lobby</button>
         <button class="btn btn-secondary btn-large" id="btn-win-menu">⌂ Main Menu</button>
       </div>
     </div>

@@ -942,6 +942,13 @@ button:focus:not(:focus-visible) { outline: none; }
 /* Mode tab — 3-tab layout */
 .mode-tabs { flex-wrap: wrap; }
 
+/* Online lobby section label */
+.online-lobby-label {
+  font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.08em; color: var(--text-muted);
+  margin: 0.75rem 0 0.35rem;
+}
+
 /* ════════════════════════════════
    LOBBY PLAYER SETUP
 ════════════════════════════════ */

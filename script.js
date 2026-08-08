@@ -1285,18 +1285,24 @@ const WinScreen = {
    ─────────────────────────────────────────────────────────
    Architecture:
    • HOST: creates a Peer with a short room code as peer ID.
-     Initialises GameState, broadcasts full state on every turn.
-   • GUEST: connects to host peer ID.
-     Receives full serialised game state each turn, re-renders.
-     Sends only the chosen move { cardIndex, cellId } back.
+     Up to 4 players (host + 3 guests). Initialises GameState,
+     broadcasts full state on every turn.
+   • GUESTs: connect to host peer ID. Each guest sends their
+     name + chosen colorIndex in the lobby, then sends moves.
    Messages are JSON strings with a { type, payload } envelope.
 ═══════════════════════════════════════════════════════════ */
 const PeerManager = {
-  _peer:       null,   // local Peer instance
-  _conn:       null,   // DataConnection (host→guest or guest→host)
+  _peer:       null,    // local Peer instance
+  _conns:      [],      // array of DataConnections (host side, up to 3)
+  _conn:       null,    // single DataConnection (guest side → host)
   _isHost:     false,
   _roomCode:   null,
-  _guestName:  'Player 2',
+  _myIndex:    0,       // which player slot am I? (0 = host, 1-3 = guests)
+  // Lobby state (host only): array of { name, colorIndex, conn|null }
+  _lobbySlots: [],
+  // Guest lobby state: chosen colorIndex, last known lobby snapshot
+  _guestColorIndex: 1,
+  _lastLobby:  [],     // most recent lobby snapshot received from host
 
   // ── Generate a 6-char alphanumeric room code ──────────────
   _genCode() {
@@ -1306,35 +1312,42 @@ const PeerManager = {
     return code;
   },
 
-  // ── HOST: open lobby ──────────────────────────────────────
+  // ═════════════════════════════════════════════════════════
+  //  HOST SIDE
+  // ═════════════════════════════════════════════════════════
+
   hostGame() {
     ScreenManager.show('online-host');
     const hostStatus  = document.getElementById('host-status');
     const codeBox     = document.getElementById('room-code-box');
     const codeDisplay = document.getElementById('room-code-display');
-    const playersList = document.getElementById('host-players-list');
     const startBtn    = document.getElementById('btn-host-start');
+    const selfSetup   = document.getElementById('host-self-setup');
+    const playersLbl  = document.getElementById('host-players-label');
+    const playersList = document.getElementById('host-players-list');
 
-    hostStatus.style.display = 'flex';
-    codeBox.style.display    = 'none';
-    playersList.innerHTML    = '';
-    startBtn.disabled        = true;
+    hostStatus.style.display  = 'flex';
+    codeBox.style.display     = 'none';
+    selfSetup.style.display   = 'none';
+    playersLbl.style.display  = 'none';
+    playersList.innerHTML     = '';
+    startBtn.disabled         = true;
 
     // Destroy previous peer if any
     if (this._peer) { try { this._peer.destroy(); } catch {} }
-    this._peer   = null;
-    this._conn   = null;
-    this._isHost = true;
+    this._peer      = null;
+    this._conns     = [];
+    this._conn      = null;
+    this._isHost    = true;
+    this._myIndex   = 0;
+    this._lobbySlots = [];
 
     const code = this._genCode();
     this._roomCode = code;
 
-    // PeerJS uses the code as the peer ID (prefixed to avoid conflicts)
-    const peerId = 'seq-' + code;
     let peer;
-    try {
-      peer = new Peer(peerId);
-    } catch (e) {
+    try { peer = new Peer('seq-' + code); }
+    catch (e) {
       hostStatus.querySelector('span').textContent = 'PeerJS not available. Check your connection.';
       return;
     }
@@ -1344,29 +1357,43 @@ const PeerManager = {
       hostStatus.style.display = 'none';
       codeBox.style.display    = 'block';
       codeDisplay.textContent  = code;
+      selfSetup.style.display  = 'block';
 
-      // Show host in player list
-      const hostName = Settings.get('playerName') || 'Player 1';
-      playersList.innerHTML = `
-        <div class="online-player-row">
-          <span class="online-player-dot" style="background:${PLAYER_COLORS[0]}"></span>
-          <span class="online-player-you">${hostName} (You)</span>
-        </div>`;
+      // Pre-fill host name from settings
+      const nameInput = document.getElementById('host-name-input');
+      nameInput.value = Settings.get('playerName') || '';
+      nameInput.placeholder = Settings.get('playerName') || 'Your name';
+
+      // Seed host slot
+      this._lobbySlots = [{ name: nameInput.value.trim() || nameInput.placeholder, colorIndex: 0, conn: null }];
+
+      // Build host color swatches
+      this._buildHostSwatches();
+
+      // Update name live
+      nameInput.addEventListener('input', () => {
+        this._lobbySlots[0].name = nameInput.value.trim() || nameInput.placeholder;
+        this._broadcastLobby();
+      });
     });
 
     peer.on('connection', conn => {
-      // Only allow one guest for now
-      if (this._conn) { conn.close(); return; }
-      this._conn = conn;
+      // Max 4 players (host + 3 guests)
+      if (this._conns.length >= 3) { conn.close(); return; }
+      this._conns.push(conn);
+      const slotIndex = this._conns.length; // 1, 2, or 3
 
       conn.on('open', () => {
-        conn.on('data', data => this._onHostReceive(data));
-        // Guest connected — request their name
-        conn.send(JSON.stringify({ type: 'hello', payload: {} }));
+        // Tell guest their assigned slot and current lobby state
+        this._lobbySlots[slotIndex] = { name: `Player ${slotIndex + 1}`, colorIndex: slotIndex, conn };
+        conn.send(JSON.stringify({ type: 'hello', payload: { slotIndex, lobby: this._lobbySnapshot() } }));
+        conn.on('data', raw => this._onHostReceive(raw, slotIndex));
+        this._refreshHostPlayersList();
+        this._broadcastLobby();
       });
 
-      conn.on('close',  () => { this._conn = null; this._onGuestDisconnect(); });
-      conn.on('error',  () => { this._conn = null; this._onGuestDisconnect(); });
+      conn.on('close',  () => this._onGuestDisconnect(slotIndex, conn));
+      conn.on('error',  () => this._onGuestDisconnect(slotIndex, conn));
     });
 
     peer.on('error', err => {
@@ -1377,31 +1404,98 @@ const PeerManager = {
     });
   },
 
-  // ── HOST: receive messages from guest ─────────────────────
-  _onHostReceive(raw) {
+  // Build / refresh host's own color swatches
+  _buildHostSwatches() {
+    const container = document.getElementById('host-color-swatches');
+    container.innerHTML = '';
+    PLAYER_COLORS.forEach((color, ci) => {
+      const sw = document.createElement('div');
+      sw.className = 'color-swatch';
+      sw.style.background = color;
+      sw.title = PLAYER_COLOR_NAMES[ci];
+      sw.dataset.ci = ci;
+      sw.addEventListener('click', () => {
+        if (sw.classList.contains('taken')) return;
+        this._lobbySlots[0].colorIndex = ci;
+        this._broadcastLobby();
+        this._refreshHostSwatches();
+      });
+      container.appendChild(sw);
+    });
+    this._refreshHostSwatches();
+  },
+
+  _refreshHostSwatches() {
+    const taken = new Set(this._lobbySlots.map(s => s.colorIndex));
+    document.querySelectorAll('#host-color-swatches .color-swatch').forEach(sw => {
+      const ci = parseInt(sw.dataset.ci, 10);
+      sw.classList.toggle('selected', ci === this._lobbySlots[0].colorIndex);
+      sw.classList.toggle('taken', ci !== this._lobbySlots[0].colorIndex && taken.has(ci));
+    });
+  },
+
+  _refreshHostPlayersList() {
+    const list  = document.getElementById('host-players-list');
+    const label = document.getElementById('host-players-label');
+    const guests = this._lobbySlots.slice(1).filter(Boolean);
+    if (guests.length === 0) {
+      list.innerHTML  = '';
+      label.style.display = 'none';
+      document.getElementById('btn-host-start').disabled = true;
+      return;
+    }
+    label.style.display = 'block';
+    list.innerHTML = guests.map(s =>
+      `<div class="online-player-row">
+        <span class="online-player-dot" style="background:${PLAYER_COLORS[s.colorIndex]}"></span>
+        <span>${s.name}</span>
+      </div>`
+    ).join('');
+    document.getElementById('btn-host-start').disabled = false;
+  },
+
+  // Snapshot of lobby for broadcasting
+  _lobbySnapshot() {
+    return this._lobbySlots.filter(Boolean).map(s => ({
+      name: s.name, colorIndex: s.colorIndex
+    }));
+  },
+
+  // Broadcast updated lobby state to all guests
+  _broadcastLobby() {
+    const snap = this._lobbySnapshot();
+    this._conns.forEach((conn, i) => {
+      if (conn && conn.open) {
+        conn.send(JSON.stringify({ type: 'lobby', payload: { lobby: snap, yourSlot: i + 1 } }));
+      }
+    });
+    this._refreshHostSwatches();
+    this._refreshHostPlayersList();
+  },
+
+  // ── HOST: receive messages from a guest ───────────────────
+  _onHostReceive(raw, slotIndex) {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
 
-    if (msg.type === 'name') {
-      this._guestName = msg.payload.name || 'Player 2';
-      // Update lobby player list
-      const playersList = document.getElementById('host-players-list');
-      const hostName    = Settings.get('playerName') || 'Player 1';
-      playersList.innerHTML = `
-        <div class="online-player-row">
-          <span class="online-player-dot" style="background:${PLAYER_COLORS[0]}"></span>
-          <span class="online-player-you">${hostName} (You)</span>
-        </div>
-        <div class="online-player-row">
-          <span class="online-player-dot" style="background:${PLAYER_COLORS[1]}"></span>
-          <span>${this._guestName}</span>
-        </div>`;
-      document.getElementById('btn-host-start').disabled = false;
+    if (msg.type === 'profile') {
+      // Guest updated their name or color
+      const { name, colorIndex } = msg.payload;
+      // Validate color isn't taken by another slot
+      const taken = new Set(
+        this._lobbySlots.filter((s, i) => s && i !== slotIndex).map(s => s.colorIndex)
+      );
+      const finalColor = taken.has(colorIndex) ? this._lobbySlots[slotIndex].colorIndex : colorIndex;
+      this._lobbySlots[slotIndex] = {
+        ...this._lobbySlots[slotIndex],
+        name: name || `Player ${slotIndex + 1}`,
+        colorIndex: finalColor
+      };
+      this._broadcastLobby();
     }
 
     if (msg.type === 'move') {
-      // Guest submitted a move — apply it
-      const { cardIndex, cellId, discard } = msg.payload;
+      const { cardIndex, cellId, discard, fromSlot } = msg.payload;
       if (discard) {
         TurnEngine.onDiscardUnplayable();
       } else {
@@ -1413,40 +1507,48 @@ const PeerManager = {
 
   // ── HOST: start game from lobby ───────────────────────────
   startOnlineGame() {
-    const hostName  = Settings.get('playerName') || 'Player 1';
-    const guestName = this._guestName;
+    const players = this._lobbySlots.filter(Boolean).map((s, i) => ({
+      name:       s.name,
+      isAI:       false,
+      colorIndex: s.colorIndex
+    }));
 
-    GameState.init({
-      players: [
-        { name: hostName,  isAI: false },
-        { name: guestName, isAI: false }
-      ]
-    });
+    GameState.init({ players });
     GameState._isOnline = true;
 
-    // Tell guest to start
+    // Tell all guests to start
     const stateData = this._buildStateMsg();
-    this._send({ type: 'start', payload: stateData });
+    this._conns.forEach((conn, i) => {
+      if (conn && conn.open) {
+        conn.send(JSON.stringify({ type: 'start', payload: { ...stateData, yourSlot: i + 1 } }));
+      }
+    });
 
     ModeSelect._launchGame(true);
-    // Override: hook into TurnEngine to broadcast after each turn
     this._hookTurnBroadcast();
+    // Show "Back to Lobby" on win screen for online
+    document.getElementById('btn-play-again').style.display = 'none';
+    document.getElementById('btn-win-lobby').style.display  = 'inline-flex';
   },
 
-  // ── HOST: broadcast full game state after each move ───────
+  // ── HOST: broadcast full state after each turn ────────────
   _hookTurnBroadcast() {
     const origEndTurn = TurnEngine._endTurn.bind(TurnEngine);
     TurnEngine._endTurn = () => {
       origEndTurn();
-      // After state has advanced, broadcast to guest
-      if (this._conn) {
-        this._send({ type: 'state', payload: this._buildStateMsg() });
-      }
-      // If it's now guest's turn, show waiting overlay
+      const snap = this._buildStateMsg();
+      this._conns.forEach((conn, i) => {
+        if (conn && conn.open) {
+          conn.send(JSON.stringify({ type: 'state', payload: { ...snap, yourSlot: i + 1 } }));
+        }
+      });
+      // Show/hide waiting overlay based on whose turn it is
       const cp = GameState.getCurrentPlayer();
-      if (cp && cp.id === 1 && this._conn) {
+      if (cp && cp.id > 0) {
         document.getElementById('waiting-overlay').style.display = 'flex';
         document.getElementById('waiting-text').textContent = `Waiting for ${cp.name}…`;
+      } else {
+        document.getElementById('waiting-overlay').style.display = 'none';
       }
     };
   },
@@ -1456,7 +1558,7 @@ const PeerManager = {
     return {
       board:   Board.serialize(),
       players: GameState.players.map(p => ({
-        id: p.id, name: p.name, isAI: p.isAI,
+        id: p.id, name: p.name, isAI: p.isAI, colorIndex: p.colorIndex,
         hand: p.hand, hasWon: p.hasWon, chainCells: p.chainCells
       })),
       current: GameState.currentPlayerIndex,
@@ -1465,25 +1567,53 @@ const PeerManager = {
     };
   },
 
-  // ── GUEST: join a room ────────────────────────────────────
+  // ── HOST: return all guests to lobby ──────────────────────
+  returnToLobby() {
+    // Tell guests to go back to join screen / lobby
+    this._conns.forEach(conn => {
+      if (conn && conn.open) conn.send(JSON.stringify({ type: 'return-lobby', payload: {} }));
+    });
+    // Host goes back to their lobby screen
+    WinScreen._confettiInterval && clearInterval(WinScreen._confettiInterval);
+    document.getElementById('btn-play-again').style.display = '';
+    document.getElementById('btn-win-lobby').style.display  = 'none';
+    // Re-open the host lobby (re-use existing peer + connections)
+    this._reopenHostLobby();
+  },
+
+  _reopenHostLobby() {
+    ScreenManager.show('online-host');
+    const selfSetup  = document.getElementById('host-self-setup');
+    const codeBox    = document.getElementById('room-code-box');
+    selfSetup.style.display = 'block';
+    codeBox.style.display   = 'block';
+    document.getElementById('host-status').style.display = 'none';
+    // Restore host swatches and player list
+    this._buildHostSwatches();
+    this._refreshHostPlayersList();
+    // Re-enable start button if guests are connected
+    const hasGuests = this._lobbySlots.slice(1).some(Boolean);
+    document.getElementById('btn-host-start').disabled = !hasGuests;
+  },
+
+  // ═════════════════════════════════════════════════════════
+  //  GUEST SIDE
+  // ═════════════════════════════════════════════════════════
+
   joinGame(code) {
     const joinStatus = document.getElementById('join-status');
     const joinText   = document.getElementById('join-status-text');
-
     joinStatus.style.display = 'flex';
     joinText.textContent     = 'Connecting…';
 
     if (this._peer) { try { this._peer.destroy(); } catch {} }
-    this._isHost = false;
+    this._isHost  = false;
+    this._myIndex = 1;
     this._roomCode = code.toUpperCase().trim();
 
     let peer;
-    try {
-      peer = new Peer();
-    } catch (e) {
-      joinText.textContent = 'PeerJS not available.';
-      return;
-    }
+    try { peer = new Peer(); }
+    catch (e) { joinText.textContent = 'PeerJS not available.'; return; }
     this._peer = peer;
 
     peer.on('open', () => {
@@ -1498,10 +1628,7 @@ const PeerManager = {
 
       conn.on('open', () => {
         clearTimeout(timeout);
-        joinText.textContent = 'Connected! Waiting for host…';
-        // Send our name
-        const myName = Settings.get('playerName') || 'Player 2';
-        conn.send(JSON.stringify({ type: 'name', payload: { name: myName } }));
+        joinText.textContent = 'Connected!';
         conn.on('data', raw => this._onGuestReceive(raw));
       });
 
@@ -1509,9 +1636,14 @@ const PeerManager = {
       conn.on('error',  () => { joinText.textContent = 'Connection error.'; });
     });
 
-    peer.on('error', err => {
-      joinText.textContent = 'Error: ' + err.type;
-    });
+    peer.on('error', err => { joinText.textContent = 'Error: ' + err.type; });
+  },
+
+  // ── GUEST: send profile update to host ────────────────────
+  _guestSendProfile() {
+    const nameInput = document.getElementById('guest-name-input');
+    const name = nameInput.value.trim() || nameInput.placeholder;
+    this._send({ type: 'profile', payload: { name, colorIndex: this._guestColorIndex } });
   },
 
   // ── GUEST: receive messages from host ─────────────────────
@@ -1520,55 +1652,154 @@ const PeerManager = {
     try { msg = JSON.parse(raw); } catch { return; }
 
     if (msg.type === 'hello') {
-      // Host acknowledged connection — nothing extra needed
+      // Server acknowledged — show lobby step
+      this._myIndex = msg.payload.slotIndex;
+      this._guestColorIndex = msg.payload.slotIndex; // default to assigned slot color
+      this._showGuestLobby(msg.payload.lobby);
+      // Send initial profile
+      this._guestSendProfile();
+    }
+
+    if (msg.type === 'lobby') {
+      // Host broadcast lobby update
+      this._updateGuestLobbyView(msg.payload.lobby, msg.payload.yourSlot);
     }
 
     if (msg.type === 'start') {
-      // Host started the game
-      ScreenManager.show('online-join'); // keep join screen briefly
-      this._applyStateAndLaunch(msg.payload, true /* firstLaunch */);
+      this._applyStateAndLaunch(msg.payload, true);
+      document.getElementById('btn-play-again').style.display = 'none';
+      document.getElementById('btn-win-lobby').style.display  = 'inline-flex';
     }
 
     if (msg.type === 'state') {
       this._applyStateFromHost(msg.payload);
     }
+
+    if (msg.type === 'return-lobby') {
+      // Host ended game — guest goes back to join lobby view
+      WinScreen._confettiInterval && clearInterval(WinScreen._confettiInterval);
+      document.getElementById('btn-play-again').style.display = '';
+      document.getElementById('btn-win-lobby').style.display  = 'none';
+      ScreenManager.show('online-join');
+      // Re-show lobby step (connection is still alive)
+      const lobby = GameState.players.map(p => ({ name: p.name, colorIndex: p.colorIndex }));
+      this._showGuestLobby(lobby);
+    }
+  },
+
+  // Show the guest lobby step (name + color + player list)
+  _showGuestLobby(lobby) {
+    document.getElementById('join-step-code').style.display    = 'none';
+    document.getElementById('join-step-lobby').style.display   = 'block';
+    document.getElementById('join-waiting-status').style.display = 'none';
+    document.getElementById('btn-join-connect').style.display  = 'none';
+    document.getElementById('btn-join-ready').style.display    = 'inline-flex';
+    document.getElementById('btn-join-ready').disabled         = false;
+
+    // Pre-fill name
+    const nameInput = document.getElementById('guest-name-input');
+    nameInput.value       = Settings.get('playerName') || '';
+    nameInput.placeholder = `Player ${this._myIndex + 1}`;
+
+    // Build guest color swatches
+    this._buildGuestSwatches(lobby);
+    this._updateGuestLobbyView(lobby, this._myIndex);
+
+    // Name change → send profile
+    nameInput.oninput = () => this._guestSendProfile();
+  },
+
+  _buildGuestSwatches(lobby) {
+    const container = document.getElementById('guest-color-swatches');
+    container.innerHTML = '';
+    PLAYER_COLORS.forEach((color, ci) => {
+      const sw = document.createElement('div');
+      sw.className = 'color-swatch';
+      sw.style.background = color;
+      sw.title = PLAYER_COLOR_NAMES[ci];
+      sw.dataset.ci = ci;
+      sw.addEventListener('click', () => {
+        if (sw.classList.contains('taken')) return;
+        this._guestColorIndex = ci;
+        this._guestSendProfile();
+        this._refreshGuestSwatches();
+      });
+      container.appendChild(sw);
+    });
+    this._refreshGuestSwatches();
+  },
+
+  _refreshGuestSwatches() {
+    // Use last known lobby to determine taken colors
+    const mySlot = this._myIndex;
+    const takenByOthers = new Set(
+      this._lastLobby.filter((_, i) => i !== mySlot).map(p => p.colorIndex)
+    );
+    document.querySelectorAll('#guest-color-swatches .color-swatch').forEach(sw => {
+      const ci = parseInt(sw.dataset.ci, 10);
+      sw.classList.toggle('selected', ci === this._guestColorIndex);
+      sw.classList.toggle('taken', ci !== this._guestColorIndex && takenByOthers.has(ci));
+    });
+  },
+
+  _updateGuestLobbyView(lobby, mySlot) {
+    this._lastLobby = lobby; // cache for swatch refresh
+    const list = document.getElementById('guest-players-list');
+    if (!list) return;
+    list.innerHTML = lobby.map((p, i) =>
+      `<div class="online-player-row">
+        <span class="online-player-dot" style="background:${PLAYER_COLORS[p.colorIndex]}"></span>
+        <span${i === mySlot ? ' class="online-player-you"' : ''}>${p.name}${i === mySlot ? ' (You)' : i === 0 ? ' (Host)' : ''}</span>
+      </div>`
+    ).join('');
+
+    // Refresh swatch taken state from lobby
+    const takenByOthers = new Set(lobby.filter((_, i) => i !== mySlot).map(p => p.colorIndex));
+    document.querySelectorAll('#guest-color-swatches .color-swatch').forEach(sw => {
+      const ci = parseInt(sw.dataset.ci, 10);
+      sw.classList.toggle('selected', ci === this._guestColorIndex);
+      sw.classList.toggle('taken', ci !== this._guestColorIndex && takenByOthers.has(ci));
+    });
+
+    const waitingEl = document.getElementById('join-waiting-status');
+    if (waitingEl) waitingEl.style.display = 'flex';
   },
 
   // ── GUEST: apply full state from host & launch ────────────
   _applyStateAndLaunch(data, firstLaunch) {
-    // Reconstruct GameState from host data
     Board.deserialize(data.board);
     Deck.reset();
     GameState._lastConfig = {
-      players: data.players.map(p => ({ name: p.name, isAI: false }))
+      players: data.players.map(p => ({ name: p.name, isAI: false, colorIndex: p.colorIndex }))
     };
     GameState.currentPlayerIndex = data.current;
     GameState.turn               = data.turn;
     GameState.status             = data.status;
     GameState._isOnline          = true;
-    GameState.players = data.players.map((p, i) => ({
-      id: p.id, name: p.name, isAI: false,
-      color:    PLAYER_COLORS[i],
-      cssClass: PLAYER_CSS[i],
-      symbol:   PLAYER_SYMBOLS[i],
-      hand:     p.hand,
-      hasWon:   p.hasWon,
-      chainCells: p.chainCells
-    }));
+    this._myIndex                = data.yourSlot ?? this._myIndex;
+    GameState.players = data.players.map((p, i) => {
+      const ci = p.colorIndex ?? i;
+      return {
+        id: p.id, name: p.name, isAI: false, colorIndex: ci,
+        color:    PLAYER_COLORS[ci],
+        cssClass: PLAYER_CSS[ci],
+        symbol:   PLAYER_SYMBOLS[i],
+        hand:     p.hand,
+        hasWon:   p.hasWon,
+        chainCells: p.chainCells
+      };
+    });
 
     if (firstLaunch) {
       ModeSelect._launchGame(true);
-      // Guest is always player index 1 — if it's NOT our turn, lock hand
       this._updateGuestTurnLock();
     }
   },
 
   // ── GUEST: apply incremental state update ─────────────────
   _applyStateFromHost(data) {
-    // Hide waiting overlay
     document.getElementById('waiting-overlay').style.display = 'none';
     this._applyStateAndLaunch(data, false);
-    // Re-render everything
     BoardRenderer.render(Board, cellId => TurnEngine.onCellClick(cellId));
     InfoPanel.render(GameState);
     this._updateGuestTurnLock();
@@ -1576,9 +1807,9 @@ const PeerManager = {
 
   // ── GUEST: lock/unlock input based on whose turn it is ────
   _updateGuestTurnLock() {
-    const myIndex = 1; // guest is always player 1 (index 1)
+    const myIndex  = this._myIndex;
     const isMyTurn = GameState.currentPlayerIndex === myIndex;
-    const cp = GameState.players[myIndex];
+    const cp       = GameState.players[myIndex];
     if (!cp) return;
 
     if (isMyTurn) {
@@ -1590,22 +1821,18 @@ const PeerManager = {
         false
       );
     } else {
-      // Not guest's turn — show waiting
       const activeName = GameState.getCurrentPlayer()?.name || 'opponent';
       document.getElementById('waiting-overlay').style.display = 'flex';
       document.getElementById('waiting-text').textContent = `Waiting for ${activeName}…`;
-      HandRenderer.render(cp, () => {}, () => {}, true /* disabled */);
+      HandRenderer.render(cp, () => {}, () => {}, true);
     }
   },
 
   // ── GUEST: send move to host ──────────────────────────────
   _guestSendMove(cardIndex) {
-    // Guest selects card — highlight board cells, then on cell click send to host
-    const cp = GameState.players[1];
     TurnEngine.onCardSelect(cardIndex);
-    // Override cell click to route through network instead of local engine
     BoardRenderer._clickCb = (cellId) => {
-      this._send({ type: 'move', payload: { cardIndex, cellId } });
+      this._send({ type: 'move', payload: { cardIndex, cellId, fromSlot: this._myIndex } });
       BoardRenderer._clickCb = cellId2 => TurnEngine.onCellClick(cellId2);
       document.getElementById('waiting-overlay').style.display = 'flex';
       document.getElementById('waiting-text').textContent = 'Waiting for host to process…';
@@ -1613,7 +1840,7 @@ const PeerManager = {
   },
 
   _guestSendDiscard() {
-    this._send({ type: 'move', payload: { discard: true } });
+    this._send({ type: 'move', payload: { discard: true, fromSlot: this._myIndex } });
     document.getElementById('waiting-overlay').style.display = 'flex';
     document.getElementById('waiting-text').textContent = 'Waiting for host to process…';
   },
@@ -1623,14 +1850,13 @@ const PeerManager = {
     if (this._conn) this._conn.send(JSON.stringify(obj));
   },
 
-  _onGuestDisconnect() {
-    showToast('Guest disconnected', 'error');
-    document.getElementById('btn-host-start').disabled = true;
-    document.getElementById('host-players-list').innerHTML = `
-      <div class="online-player-row">
-        <span class="online-player-dot" style="background:${PLAYER_COLORS[0]}"></span>
-        <span class="online-player-you">${Settings.get('playerName') || 'Player 1'} (You)</span>
-      </div>`;
+  _onGuestDisconnect(slotIndex, conn) {
+    this._conns = this._conns.filter(c => c !== conn);
+    const slotName = this._lobbySlots[slotIndex]?.name || 'A player';
+    if (this._lobbySlots[slotIndex]) delete this._lobbySlots[slotIndex];
+    showToast(`${slotName} disconnected`, 'error');
+    this._refreshHostPlayersList();
+    this._broadcastLobby();
   },
 
   _onHostDisconnect() {
@@ -1640,6 +1866,7 @@ const PeerManager = {
 
   destroy() {
     if (this._peer) { try { this._peer.destroy(); } catch {} this._peer = null; }
+    this._conns  = [];
     this._conn   = null;
     this._isHost = false;
   }
@@ -1977,8 +2204,18 @@ function applySettingsToUI() {
     TurnEngine.startTurn();
     InfoPanel.render(GameState);
   });
+  document.getElementById('btn-win-lobby').addEventListener('click', () => {
+    PeerManager.returnToLobby();
+  });
   document.getElementById('btn-win-menu').addEventListener('click', () => {
     WinScreen._confettiInterval && clearInterval(WinScreen._confettiInterval);
+    if (GameState._isOnline) {
+      PeerManager.destroy();
+      GameState._isOnline = false;
+    }
+    // Reset win screen buttons
+    document.getElementById('btn-play-again').style.display = '';
+    document.getElementById('btn-win-lobby').style.display  = 'none';
     ScreenManager.show('menu');
     document.getElementById('menu-resume').style.display = 'none';
   });
@@ -2019,6 +2256,13 @@ function applySettingsToUI() {
   // ── Online — Join lobby ──
   document.getElementById('btn-join-cancel').addEventListener('click', () => {
     PeerManager.destroy();
+    // Reset join screen to code-entry state
+    document.getElementById('join-step-code').style.display    = 'block';
+    document.getElementById('join-step-lobby').style.display   = 'none';
+    document.getElementById('btn-join-connect').style.display  = 'inline-flex';
+    document.getElementById('btn-join-ready').style.display    = 'none';
+    document.getElementById('join-status').style.display       = 'none';
+    document.getElementById('join-code-input').value           = '';
     ScreenManager.show('mode');
     ModeSelect._mode = 'online';
     document.querySelectorAll('.mode-tab').forEach(t =>
@@ -2032,6 +2276,11 @@ function applySettingsToUI() {
   });
   document.getElementById('join-code-input').addEventListener('keydown', e => {
     if (e.key === 'Enter') document.getElementById('btn-join-connect').click();
+  });
+  // Ready button (guest lobby — profile already sent live, just confirms readiness visually)
+  document.getElementById('btn-join-ready').addEventListener('click', () => {
+    PeerManager._guestSendProfile();
+    showToast('Profile updated — waiting for host to start…', 'info');
   });
 
   // ── Confirm dialog ──
